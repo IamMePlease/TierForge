@@ -59,18 +59,23 @@ export function ItemTile({
   const { widthClass, aspectClass } = getTileDimensions(config);
   const radiusClass = config.roundedTiles ? 'rounded-lg' : 'rounded-none';
 
-  const tileSurfaceClass =
-    item.kind === 'text'
-      ? ''
-      : config.tileStyle === 'white'
-        ? 'bg-white'
-        : config.tileStyle === 'transparent'
-          ? 'bg-transparent'
-          : 'bg-slate-950';
+  const isImageKind =
+    item.kind === 'both' || item.kind === 'image' || item.kind === 'image-only';
+  const showImage = isImageKind && isSafeImageSrc(item.imageUrl) && !imgFailed;
+  const wantsNameCaption =
+    (item.kind === 'both' || item.kind === 'image') && Boolean(item.name.trim());
 
-  const showImage = item.kind === 'image' && isSafeImageSrc(item.imageUrl) && !imgFailed;
+  const tileSurfaceClass = !isImageKind
+    ? ''
+    : config.tileStyle === 'white'
+      ? 'bg-white'
+      : config.tileStyle === 'transparent'
+        ? 'bg-transparent'
+        : 'bg-slate-950';
+
   const cardBg = item.bgColor || '#1E293B';
   const cardInk = item.textColor || getContrastTextColor(cardBg);
+  const displayLabel = item.name.trim() || 'Image';
 
   const handleTouchStart = () => {
     if (readOnly || !onEditItem) return;
@@ -110,7 +115,7 @@ export function ItemTile({
       onTouchStart={handleTouchStart}
       onTouchEnd={clearLongPress}
       onTouchMove={clearLongPress}
-      title={item.note ? `${item.name} — ${item.note}` : item.name}
+      title={item.note ? `${displayLabel} — ${item.note}` : displayLabel}
       className={`group relative select-none shrink-0 flex flex-col overflow-hidden border transition-shadow duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${widthClass} ${radiusClass} ${
         isDragging
           ? 'opacity-40 z-30 shadow-xl ring-2 ring-amber-400 border-amber-400'
@@ -125,7 +130,7 @@ export function ItemTile({
         {showImage ? (
           <img
             src={item.imageUrl}
-            alt={item.name}
+            alt={displayLabel}
             referrerPolicy="no-referrer"
             draggable={false}
             onError={() => setImgFailed(true)}
@@ -139,12 +144,12 @@ export function ItemTile({
             className="w-full h-full flex items-center justify-center p-1.5 text-center"
           >
             <span className="text-[11px] sm:text-xs font-bold leading-tight break-words line-clamp-4">
-              {item.name}
+              {displayLabel}
             </span>
           </div>
         )}
 
-        {config.captionMode === 'overlay' && showImage && (
+        {config.captionMode === 'overlay' && showImage && wantsNameCaption && (
           <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-1.5 pt-4 pb-1">
             <p className="text-[11px] font-semibold text-white truncate text-center leading-tight">
               {item.name}
@@ -169,7 +174,7 @@ export function ItemTile({
               e.stopPropagation();
               onEditItem(item);
             }}
-            aria-label={`Edit ${item.name}`}
+            aria-label={`Edit ${displayLabel}`}
             className="absolute top-1 right-1 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity p-1.5 rounded-md bg-slate-950/85 text-white hover:bg-amber-500 hover:text-slate-950 shadow"
           >
             <Pencil className="w-3 h-3" />
@@ -177,7 +182,7 @@ export function ItemTile({
         )}
       </div>
 
-      {config.captionMode === 'below' && (
+      {config.captionMode === 'below' && showImage && wantsNameCaption && (
         <div
           className={`px-1.5 py-1 text-center border-t ${
             config.boardTheme === 'light'

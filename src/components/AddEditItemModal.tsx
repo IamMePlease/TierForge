@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Copy, ImagePlus, Link2, Trash2, Type, Upload, X } from 'lucide-react';
+import { Copy, Image as ImageIcon, ImagePlus, Link2, Trash2, Type, Upload, X } from 'lucide-react';
+import { optionalAuthFetch } from '../lib/authClient.ts';
 import { getContrastTextColor, isSafeImageSrc, ITEM_CARD_PRESET_COLORS } from '../lib/colorUtils.ts';
-import { optionalAuthFetch } from '../lib/firebase.ts';
-import type { TierItem } from '../types/tier.ts';
+import type { TierItem, TierItemKind } from '../types/tier.ts';
 import { useToast } from './ToastProvider.tsx';
 
 interface AddEditItemModalProps {
@@ -42,6 +42,12 @@ export async function uploadImageFileToServer(file: File): Promise<string> {
   return dataUrl;
 }
 
+function normalizeInitialKind(k?: TierItemKind): 'both' | 'image-only' | 'text' {
+  if (k === 'text') return 'text';
+  if (k === 'image-only') return 'image-only';
+  return 'both';
+}
+
 export function AddEditItemModal({
   editingItem,
   onClose,
@@ -53,7 +59,9 @@ export function AddEditItemModal({
   const { showToast } = useToast();
   const isEditing = Boolean(editingItem);
 
-  const [kind, setKind] = useState<'image' | 'text'>(editingItem?.kind ?? 'image');
+  const [kind, setKind] = useState<'both' | 'image-only' | 'text'>(
+    normalizeInitialKind(editingItem?.kind),
+  );
   const [name, setName] = useState(editingItem?.name ?? '');
   const [imageUrl, setImageUrl] = useState(editingItem?.imageUrl ?? '');
   const [note, setNote] = useState(editingItem?.note ?? '');
@@ -65,8 +73,8 @@ export function AddEditItemModal({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const effectiveInk = autoTextContrast ? getContrastTextColor(bgColor) : textColor;
+  const usesImage = kind === 'both' || kind === 'image-only';
 
-  // Support Ctrl+V / Cmd+V paste inside the modal
   useEffect(() => {
     const handlePaste = async (e: ClipboardEvent) => {
       const files = Array.from(e.clipboardData?.files ?? []).filter((f) =>
@@ -88,15 +96,17 @@ export function AddEditItemModal({
     }
     setUploading(true);
     try {
+      const targetKind: TierItemKind = kind === 'image-only' ? 'image-only' : 'both';
       if (!isEditing && imageFiles.length > 1) {
         const created: TierItem[] = [];
         for (const file of imageFiles) {
           const url = await uploadImageFileToServer(file);
-          const cleanName = file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim() || 'Item';
+          const cleanName =
+            file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim() || 'Image';
           created.push({
             id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            name: cleanName.slice(0, 80),
-            kind: 'image',
+            name: targetKind === 'image-only' ? '' : cleanName.slice(0, 80),
+            kind: targetKind,
             imageUrl: url,
           });
         }
@@ -108,9 +118,9 @@ export function AddEditItemModal({
 
       const file = imageFiles[0];
       const url = await uploadImageFileToServer(file);
-      setKind('image');
+      if (kind === 'text') setKind('both');
       setImageUrl(url);
-      if (!name.trim()) {
+      if (kind !== 'image-only' && !name.trim()) {
         setName(file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim().slice(0, 80));
       }
       showToast('Image uploaded and ready', 'success');
@@ -123,9 +133,18 @@ export function AddEditItemModal({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmedName = name.trim() || 'Untitled Item';
-    if (kind === 'image' && !isSafeImageSrc(imageUrl)) {
-      showToast('Provide a valid image upload or http(s) URL, or switch to Text Card.', 'error');
+    const trimmedName = name.trim();
+
+    if (kind === 'text' && !trimmedName) {
+      showToast('Enter a name for the text card.', 'error');
+      return;
+    }
+    if (kind === 'both' && !trimmedName) {
+      showToast('Enter a name for this Image + Name box, or choose Image Only.', 'error');
+      return;
+    }
+    if (usesImage && !isSafeImageSrc(imageUrl)) {
+      showToast('Provide a valid image upload or http(s) URL, or switch to Name Only.', 'error');
       return;
     }
 
@@ -133,7 +152,7 @@ export function AddEditItemModal({
       id: editingItem?.id ?? `item-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       name: trimmedName.slice(0, 80),
       kind,
-      imageUrl: kind === 'image' ? imageUrl.trim() : undefined,
+      imageUrl: usesImage ? imageUrl.trim() : undefined,
       bgColor: kind === 'text' ? bgColor : undefined,
       textColor: kind === 'text' ? effectiveInk : undefined,
       note: note.trim() ? note.trim().slice(0, 280) : undefined,
@@ -173,13 +192,13 @@ export function AddEditItemModal({
         </div>
 
         <form onSubmit={handleSubmit} className="p-5 space-y-4 max-h-[84vh] overflow-y-auto">
-          {/* Type Switcher */}
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-950 border border-slate-800">
+          {/* 3-Way Type Switcher: Name Only / Image Only / Both */}
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-950 border border-slate-800">
             <button
               type="button"
-              onClick={() => setKind('image')}
-              className={`inline-flex items-center justify-center gap-2 py-2 rounded-lg text-xs font-semibold transition-colors ${
-                kind === 'image'
+              onClick={() => setKind('both')}
+              className={`inline-flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                kind === 'both'
                   ? 'bg-amber-500 text-slate-950'
                   : 'text-slate-400 hover:text-white'
               }`}
@@ -188,18 +207,29 @@ export function AddEditItemModal({
             </button>
             <button
               type="button"
+              onClick={() => setKind('image-only')}
+              className={`inline-flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                kind === 'image-only'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <ImageIcon className="w-3.5 h-3.5" /> Image Only
+            </button>
+            <button
+              type="button"
               onClick={() => setKind('text')}
-              className={`inline-flex items-center justify-center gap-2 py-2 rounded-lg text-xs font-semibold transition-colors ${
+              className={`inline-flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                 kind === 'text'
                   ? 'bg-amber-500 text-slate-950'
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              <Type className="w-3.5 h-3.5" /> Text-Only Card
+              <Type className="w-3.5 h-3.5" /> Name Only
             </button>
           </div>
 
-          {kind === 'image' ? (
+          {usesImage ? (
             <div className="space-y-3">
               {/* Dropzone */}
               <div
@@ -349,16 +379,20 @@ export function AddEditItemModal({
           {/* Item Name & Note */}
           <div>
             <label htmlFor="item-name-input" className="block text-xs font-medium text-slate-300 mb-1">
-              Box Name / Caption
+              {kind === 'image-only' ? 'Accessible Label (optional, hidden on tile)' : 'Box Name / Caption'}
             </label>
             <input
               id="item-name-input"
               type="text"
               maxLength={80}
-              required
+              required={kind !== 'image-only'}
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="e.g., Cortado, Hakata Tonkotsu, Analog Synth"
+              placeholder={
+                kind === 'image-only'
+                  ? 'Optional label for search & screen readers'
+                  : 'e.g., Cortado, Hakata Tonkotsu, Analog Synth'
+              }
               className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-amber-400"
             />
           </div>

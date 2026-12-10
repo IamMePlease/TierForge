@@ -1,9 +1,10 @@
 import type { Request, Response, NextFunction } from 'express';
-import type { DecodedIdToken } from 'firebase-admin/auth';
-import { adminAuth } from '../lib/firebase-admin.ts';
+import { getSessionUser } from '../db/auth.ts';
+import type { AuthUser } from '../types/tier.ts';
 
 export interface AuthRequest extends Request {
-  user?: DecodedIdToken;
+  user?: AuthUser;
+  authToken?: string;
 }
 
 export const requireAuth = async (
@@ -13,24 +14,28 @@ export const requireAuth = async (
 ): Promise<void> => {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Unauthorized: Missing token' });
+    res.status(401).json({ error: 'Unauthorized: Please sign in.' });
     return;
   }
 
   const token = authHeader.slice('Bearer '.length).trim();
   if (!token) {
-    res.status(401).json({ error: 'Unauthorized: Empty token' });
+    res.status(401).json({ error: 'Unauthorized: Empty session token.' });
     return;
   }
 
   try {
-    req.user = await adminAuth.verifyIdToken(token);
+    const user = await getSessionUser(token);
+    if (!user) {
+      res.status(401).json({ error: 'Session expired. Please sign in again.' });
+      return;
+    }
+    req.user = user;
+    req.authToken = token;
     next();
-    return;
   } catch (error) {
-    console.error('Error verifying Firebase ID token:', error);
-    res.status(401).json({ error: 'Unauthorized: Invalid token' });
-    return;
+    console.error('Error verifying session token:', error);
+    res.status(401).json({ error: 'Unauthorized: Invalid session.' });
   }
 };
 
@@ -52,9 +57,12 @@ export const optionalAuth = async (
   }
 
   try {
-    req.user = await adminAuth.verifyIdToken(token);
+    const user = await getSessionUser(token);
+    if (user) {
+      req.user = user;
+      req.authToken = token;
+    }
   } catch {
-    // Guest fallback when token is expired or invalid on optional routes
     req.user = undefined;
   }
   next();

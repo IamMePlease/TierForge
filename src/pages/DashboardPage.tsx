@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ExternalLink, FolderOpen, LogIn, Trash2 } from 'lucide-react';
-import { authFetch } from '../lib/firebase.ts';
+import { ExternalLink, FolderOpen, KeyRound, Trash2 } from 'lucide-react';
+import { authFetch } from '../lib/authClient.ts';
 import type { PublicTemplate, SavedRankingRecord } from '../types/tier.ts';
 import { useToast } from '../components/ToastProvider.tsx';
 
 interface DashboardPageProps {
   isSignedIn: boolean;
   userEmail: string;
-  userName: string;
-  onSignIn: () => Promise<void>;
+  username: string;
+  onSignIn: () => void;
   onOpenTemplate: (slug: string) => void;
   onOpenRanking: (shareId: string) => void;
   onOpenSavedDrawer: () => void;
@@ -17,7 +17,7 @@ interface DashboardPageProps {
 export function DashboardPage({
   isSignedIn,
   userEmail,
-  userName,
+  username,
   onSignIn,
   onOpenTemplate,
   onOpenRanking,
@@ -83,7 +83,7 @@ export function DashboardPage({
         <div className="space-y-2">
           <h1 className="text-2xl font-display font-bold text-white">Account Dashboard</h1>
           <p className="text-sm text-slate-400">
-            Sign in with Google to sync rankings across devices, edit templates you published, and manage shared links.
+            Sign in with your verified email or username to sync rankings across devices, edit templates you published, and manage shared links.
           </p>
         </div>
         <div className="flex flex-wrap items-center justify-center gap-3">
@@ -92,7 +92,7 @@ export function DashboardPage({
             onClick={onSignIn}
             className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-500 text-slate-950 hover:bg-amber-400 font-semibold text-sm"
           >
-            <LogIn className="w-4 h-4" /> Sign in with Google
+            <KeyRound className="w-4 h-4" /> Sign In or Create Account
           </button>
           <button
             type="button"
@@ -111,7 +111,7 @@ export function DashboardPage({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-800">
         <div>
           <h1 className="text-2xl font-display font-bold text-white">
-            {userName || 'Creator'}&apos;s Dashboard
+            @{username || 'creator'}&apos;s Dashboard
           </h1>
           <p className="text-xs text-slate-400 mt-0.5">{userEmail}</p>
         </div>
@@ -131,7 +131,6 @@ export function DashboardPage({
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-          {/* Cloud Synced Rankings */}
           <section className="space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-display font-semibold text-white">
@@ -182,7 +181,6 @@ export function DashboardPage({
             )}
           </section>
 
-          {/* Published Templates */}
           <section className="space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-display font-semibold text-white">

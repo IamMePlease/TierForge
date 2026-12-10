@@ -44,7 +44,6 @@ function wrapTextLines(
           lines.push(current);
           current = '';
         }
-        // Break overly long single words cleanly
         if (ctx.measureText(word).width > maxWidth) {
           let slice = '';
           for (const ch of word) {
@@ -68,8 +67,6 @@ function wrapTextLines(
 
 async function loadImageCorsSafe(url: string): Promise<HTMLImageElement | null> {
   if (!url) return null;
-
-  // Same-origin or data URLs load directly; external URLs try fetch->Blob first for clean CORS
   const isSameOrigin = url.startsWith('/') || url.startsWith('data:') || url.startsWith('blob:');
   let objectUrl: string | null = null;
 
@@ -94,11 +91,6 @@ async function loadImageCorsSafe(url: string): Promise<HTMLImageElement | null> 
     return img;
   } catch {
     return null;
-  } finally {
-    if (objectUrl) {
-      // Wait a tick isn't needed after onload resolved, safe to revoke after drawing if handled carefully;
-      // revoke after canvas draw or skip immediate revoke until export completes.
-    }
   }
 }
 
@@ -106,7 +98,7 @@ export async function renderBoardToPngBlob(
   state: TierBoardState,
 ): Promise<{ blob: Blob; fallbackTextCount: number }> {
   const { boardConfig, tiers, items, placements } = state;
-  const scale = 2; // 2x high-DPI rendering
+  const scale = 2;
 
   const width = 1240;
   const paddingX = 32;
@@ -127,9 +119,8 @@ export async function renderBoardToPngBlob(
         ? Math.round((baseTileW * 3) / 4)
         : baseTileW;
   const captionExtraH = boardConfig.captionMode === 'below' ? 28 : 0;
-  const totalTileH = baseTileH + captionExtraH;
+  const maxTileH = baseTileH + captionExtraH;
 
-  // Theme colors
   const palette =
     boardConfig.boardTheme === 'light'
       ? {
@@ -161,7 +152,6 @@ export async function renderBoardToPngBlob(
             watermark: '#64748B',
           };
 
-  // Preload all ranked item images safely
   const rankedIds = new Set<string>();
   for (const tier of tiers) {
     for (const id of placements[tier.id] ?? []) {
@@ -175,7 +165,11 @@ export async function renderBoardToPngBlob(
   await Promise.all(
     Array.from(rankedIds).map(async (itemId) => {
       const item = items[itemId];
-      if (!item || item.kind !== 'image' || !item.imageUrl) return;
+      const isImg =
+        item &&
+        (item.kind === 'both' || item.kind === 'image' || item.kind === 'image-only') &&
+        Boolean(item.imageUrl);
+      if (!isImg || !item.imageUrl) return;
       const loaded = await loadImageCorsSafe(item.imageUrl);
       if (loaded) {
         imageMap.set(itemId, loaded);
@@ -185,7 +179,6 @@ export async function renderBoardToPngBlob(
     }),
   );
 
-  // Measure layout using a scratch canvas
   const scratch = document.createElement('canvas');
   const sCtx = scratch.getContext('2d')!;
 
@@ -216,7 +209,7 @@ export async function renderBoardToPngBlob(
     const tilesBlockH =
       itemList.length === 0
         ? baseTileH + rowPad * 2
-        : tileRows * totalTileH + (tileRows - 1) * tileGap + rowPad * 2;
+        : tileRows * maxTileH + (tileRows - 1) * tileGap + rowPad * 2;
 
     const rowHeight = Math.max(96, labelTextH, tilesBlockH);
     return { tier, itemList, labelLines, rowHeight };
@@ -239,13 +232,11 @@ export async function renderBoardToPngBlob(
   const ctx = canvas.getContext('2d')!;
   ctx.scale(scale, scale);
 
-  // Fill background
   ctx.fillStyle = palette.canvasBg;
   ctx.fillRect(0, 0, width, totalHeight);
 
   let cursorY = paddingY;
 
-  // Optional header
   if (boardConfig.showHeader) {
     ctx.fillStyle = palette.title;
     ctx.font = '700 28px "Outfit", system-ui, sans-serif';
@@ -261,13 +252,11 @@ export async function renderBoardToPngBlob(
     cursorY += headerHeight;
   }
 
-  // Draw each tier row
   for (const row of measuredRows) {
     const { tier, itemList, labelLines, rowHeight } = row;
     const rowX = paddingX;
     const rowY = cursorY;
 
-    // Row container background & border
     ctx.save();
     roundRectPath(ctx, rowX, rowY, boardWidth, rowHeight, 10);
     ctx.fillStyle = palette.rowBg;
@@ -277,11 +266,9 @@ export async function renderBoardToPngBlob(
     ctx.stroke();
     ctx.clip();
 
-    // Label column fill
     ctx.fillStyle = tier.color || '#EF4444';
     ctx.fillRect(rowX, rowY, labelWidth, rowHeight);
 
-    // Label text
     const labelLen = tier.label.length;
     const labelFontSize = labelLen > 120 ? 12 : labelLen > 40 ? 14 : labelLen > 12 ? 17 : 24;
     const lineHeight = labelFontSize + 5;
@@ -302,7 +289,6 @@ export async function renderBoardToPngBlob(
       textStartY += lineHeight;
     }
 
-    // Draw items in row
     const contentStartX = rowX + labelWidth + rowPad;
     const contentStartY = rowY + rowPad;
 
@@ -310,30 +296,35 @@ export async function renderBoardToPngBlob(
       const col = idx % colsPerRow;
       const rIdx = Math.floor(idx / colsPerRow);
       const tx = contentStartX + col * (baseTileW + tileGap);
-      const ty = contentStartY + rIdx * (totalTileH + tileGap);
+      const ty = contentStartY + rIdx * (maxTileH + tileGap);
       const radius = boardConfig.roundedTiles ? 10 : 2;
 
+      const isImageKind =
+        item.kind === 'both' || item.kind === 'image' || item.kind === 'image-only';
+      const loadedImg = isImageKind ? imageMap.get(item.id) : undefined;
+      const wantsCaption =
+        (item.kind === 'both' || item.kind === 'image') && Boolean(item.name.trim());
+      const hasBelowStrip = Boolean(loadedImg && wantsCaption && boardConfig.captionMode === 'below');
+      const drawnTileH = hasBelowStrip ? baseTileH + captionExtraH : baseTileH;
+
       ctx.save();
-      roundRectPath(ctx, tx, ty, baseTileW, totalTileH, radius);
+      roundRectPath(ctx, tx, ty, baseTileW, drawnTileH, radius);
       ctx.clip();
 
-      // Tile background
-      const tileBg =
-        item.kind === 'text'
-          ? item.bgColor || '#1E293B'
-          : boardConfig.tileStyle === 'white'
-            ? '#FFFFFF'
-            : boardConfig.tileStyle === 'transparent'
-              ? 'transparent'
-              : '#0B1120';
+      const tileBg = !isImageKind
+        ? item.bgColor || '#1E293B'
+        : boardConfig.tileStyle === 'white'
+          ? '#FFFFFF'
+          : boardConfig.tileStyle === 'transparent'
+            ? 'transparent'
+            : '#0B1120';
 
       if (tileBg !== 'transparent') {
         ctx.fillStyle = tileBg;
-        ctx.fillRect(tx, ty, baseTileW, totalTileH);
+        ctx.fillRect(tx, ty, baseTileW, drawnTileH);
       }
 
-      const loadedImg = imageMap.get(item.id);
-      if (item.kind === 'image' && loadedImg) {
+      if (loadedImg) {
         const iw = loadedImg.naturalWidth || loadedImg.width;
         const ih = loadedImg.naturalHeight || loadedImg.height;
         if (iw > 0 && ih > 0) {
@@ -362,7 +353,6 @@ export async function renderBoardToPngBlob(
           }
         }
       } else {
-        // Text-only card OR graceful CORS fallback tile
         const cardBg = item.bgColor || '#1E293B';
         ctx.fillStyle = cardBg;
         ctx.fillRect(tx, ty, baseTileW, baseTileH);
@@ -371,7 +361,7 @@ export async function renderBoardToPngBlob(
         ctx.font = '700 13px "Plus Jakarta Sans", system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        const wrapped = wrapTextLines(ctx, item.name, baseTileW - 14).slice(0, 4);
+        const wrapped = wrapTextLines(ctx, item.name || 'Image', baseTileW - 14).slice(0, 4);
         const lh = 16;
         let cy = ty + baseTileH / 2 - (wrapped.length * lh) / 2 + lh / 2;
         for (const wline of wrapped) {
@@ -380,18 +370,19 @@ export async function renderBoardToPngBlob(
         }
       }
 
-      // Captions
-      if (boardConfig.captionMode === 'below') {
-        ctx.fillStyle =
-          boardConfig.boardTheme === 'light' ? '#E2E8F0' : '#0F172A';
+      if (hasBelowStrip) {
+        ctx.fillStyle = boardConfig.boardTheme === 'light' ? '#E2E8F0' : '#0F172A';
         ctx.fillRect(tx, ty + baseTileH, baseTileW, captionExtraH);
-        ctx.fillStyle =
-          boardConfig.boardTheme === 'light' ? '#0F172A' : '#F1F5F9';
+        ctx.fillStyle = boardConfig.boardTheme === 'light' ? '#0F172A' : '#F1F5F9';
         ctx.font = '600 11px "Plus Jakarta Sans", system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(item.name, tx + baseTileW / 2, ty + baseTileH + captionExtraH / 2, baseTileW - 8);
-      } else if (boardConfig.captionMode === 'overlay' && item.kind === 'image' && loadedImg) {
+      } else if (
+        boardConfig.captionMode === 'overlay' &&
+        loadedImg &&
+        wantsCaption
+      ) {
         const grad = ctx.createLinearGradient(0, ty + baseTileH - 34, 0, ty + baseTileH);
         grad.addColorStop(0, 'rgba(0,0,0,0)');
         grad.addColorStop(1, 'rgba(0,0,0,0.82)');
@@ -411,7 +402,6 @@ export async function renderBoardToPngBlob(
     cursorY += rowHeight + rowGap;
   }
 
-  // Optional watermark
   if (boardConfig.showWatermark) {
     ctx.fillStyle = palette.watermark;
     ctx.font = '500 12px "Plus Jakarta Sans", system-ui, sans-serif';

@@ -28,10 +28,12 @@ export interface TierRow {
   customTextColor?: string;
 }
 
+export type TierItemKind = 'both' | 'image-only' | 'text' | 'image';
+
 export interface TierItem {
   id: string;
   name: string;
-  kind: 'image' | 'text';
+  kind: TierItemKind;
   imageUrl?: string;
   bgColor?: string;
   textColor?: string;
@@ -45,6 +47,15 @@ export interface TierBoardState {
   tiers: TierRow[];
   items: Record<string, TierItem>;
   placements: PlacementsMap;
+}
+
+export interface AuthUser {
+  id: number;
+  uid: string;
+  email: string;
+  username: string;
+  displayName: string;
+  emailVerified: boolean;
 }
 
 export interface PublicTemplate {

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Globe, LogIn, X } from 'lucide-react';
-import { authFetch } from '../lib/firebase.ts';
+import { authFetch } from '../lib/authClient.ts';
 import type { PublicTemplate, StartMode, TierBoardState } from '../types/tier.ts';
 import { useToast } from './ToastProvider.tsx';
 
@@ -20,7 +20,7 @@ interface PublishTemplateModalProps {
   isSignedIn: boolean;
   state: TierBoardState;
   editingTemplate?: PublicTemplate | null;
-  onSignIn: () => Promise<void>;
+  onSignIn: () => void | Promise<void>;
   onClose: () => void;
   onPublished: (tpl: PublicTemplate) => void;
 }
@@ -37,7 +37,10 @@ export function PublishTemplateModal({
   const { showToast } = useToast();
   const isUpdatingOwned = Boolean(editingTemplate?.isOwner);
 
-  const firstImage = Object.values(state.items).find((i) => i.kind === 'image' && i.imageUrl)?.imageUrl ?? '';
+  const firstImage =
+    Object.values(state.items).find(
+      (i) => (i.kind === 'both' || i.kind === 'image' || i.kind === 'image-only') && i.imageUrl,
+    )?.imageUrl ?? '';
 
   const [title, setTitle] = useState(
     editingTemplate?.title || state.boardConfig.title || 'My Public Template',
@@ -141,7 +144,7 @@ export function PublishTemplateModal({
             <div className="space-y-1">
               <h3 className="text-base font-semibold text-white">Sign in to Publish Templates</h3>
               <p className="text-xs text-slate-400 max-w-sm mx-auto">
-                Sign in with Google so you can manage, edit, and track usage on your published templates. Anyone can still rank templates without signing in.
+                Sign in with your verified email or username so you can manage, edit, and track usage on your published templates. Anyone can still rank templates without signing in.
               </p>
             </div>
             <button
@@ -149,7 +152,7 @@ export function PublishTemplateModal({
               onClick={onSignIn}
               className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-amber-500 text-slate-950 hover:bg-amber-400 font-semibold text-sm"
             >
-              <LogIn className="w-4 h-4" /> Sign in with Google
+              <LogIn className="w-4 h-4" /> Sign In or Create Account
             </button>
           </div>
         ) : (

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Check, ClipboardCopy, Download, Image as ImageIcon, Link2, Sparkles, X } from 'lucide-react';
 import { copyBoardPngToClipboard, downloadBoardPng } from '../lib/canvasExport.ts';
-import { optionalAuthFetch } from '../lib/firebase.ts';
+import { optionalAuthFetch } from '../lib/authClient.ts';
 import { compressBoardToQueryParam } from '../lib/localStorageStore.ts';
 import type { TierBoardState } from '../types/tier.ts';
 import { useToast } from './ToastProvider.tsx';

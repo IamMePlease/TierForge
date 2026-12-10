@@ -19,8 +19,34 @@ export const users = pgTable('users', {
   id: serial('id').primaryKey(),
   uid: text('uid').notNull().unique(),
   email: text('email').notNull(),
+  username: text('username'),
+  passwordHash: text('password_hash'),
+  emailVerified: boolean('email_verified').notNull().default(false),
   displayName: text('display_name').notNull().default(''),
   avatarUrl: text('avatar_url').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const emailVerifications = pgTable('email_verifications', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  email: text('email').notNull(),
+  codeHash: text('code_hash').notNull(),
+  expiresAt: timestamp('expires_at').notNull(),
+  attempts: integer('attempts').notNull().default(0),
+  consumed: boolean('consumed').notNull().default(false),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const userSessions = pgTable('user_sessions', {
+  id: serial('id').primaryKey(),
+  tokenHash: text('token_hash').notNull().unique(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  expiresAt: timestamp('expires_at').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -36,7 +62,7 @@ export const templates = pgTable('templates', {
   category: text('category').notNull().default('General'),
   tags: jsonb('tags').$type<string[]>().notNull().default([]),
   coverUrl: text('cover_url').notNull().default(''),
-  startMode: text('start_mode').notNull().default('empty'), // 'empty' | 'pre_ranked'
+  startMode: text('start_mode').notNull().default('empty'),
   boardConfig: jsonb('board_config').$type<BoardConfig>().notNull(),
   tiersJson: jsonb('tiers_json').$type<TierRow[]>().notNull(),
   itemsJson: jsonb('items_json').$type<TierItem[]>().notNull(),
@@ -86,6 +112,8 @@ export const usersRelations = relations(users, ({ many }) => ({
   templates: many(templates),
   rankings: many(rankings),
   assets: many(uploadedAssets),
+  verifications: many(emailVerifications),
+  sessions: many(userSessions),
 }));
 
 export const templatesRelations = relations(templates, ({ one, many }) => ({

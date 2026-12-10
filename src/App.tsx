@@ -1,16 +1,20 @@
 import { useCallback, useEffect, useState } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
 import { FolderOpen, LogIn, LogOut, Menu, Plus, X } from 'lucide-react';
+import { AuthModal } from './components/AuthModal.tsx';
 import { SavedBrowserDrawer } from './components/SavedBrowserDrawer.tsx';
 import { TierBoardWorkspace } from './components/TierBoardWorkspace.tsx';
 import { ToastProvider, useToast } from './components/ToastProvider.tsx';
+import {
+  getAuthToken,
+  logoutAccount,
+  subscribeAuth,
+} from './lib/authClient.ts';
 import {
   createBlankBoardState,
   createInitialBoardState,
   rankingRecordToBoardState,
   templateToBoardState,
 } from './lib/defaultBoard.ts';
-import { auth, authFetch, logOut, signInWithGoogle } from './lib/firebase.ts';
 import {
   decompressBoardFromQueryParam,
   getLocalRanking,
@@ -18,9 +22,11 @@ import {
 } from './lib/localStorageStore.ts';
 import { DashboardPage } from './pages/DashboardPage.tsx';
 import { ExploreTemplatesPage } from './pages/ExploreTemplatesPage.tsx';
-import type { LocalGuestRanking, PublicTemplate, TierBoardState } from './types/tier.ts';
+import { LandingPage } from './pages/LandingPage.tsx';
+import type { AuthUser, LocalGuestRanking, PublicTemplate, TierBoardState } from './types/tier.ts';
 
 type RouteView =
+  | { kind: 'landing' }
   | { kind: 'board' }
   | { kind: 'explore' }
   | { kind: 'template'; slug: string }
@@ -29,23 +35,26 @@ type RouteView =
 
 function parseLocation(): RouteView {
   const path = window.location.pathname;
+  const params = new URLSearchParams(window.location.search);
+  if (params.has('snap')) return { kind: 'board' };
+  if (path.startsWith('/create') || path.startsWith('/board')) return { kind: 'board' };
   if (path.startsWith('/explore')) return { kind: 'explore' };
   if (path.startsWith('/dashboard')) return { kind: 'dashboard' };
   const tplMatch = path.match(/^\/t\/([^/]+)\/?$/);
   if (tplMatch) return { kind: 'template', slug: decodeURIComponent(tplMatch[1]) };
   const shareMatch = path.match(/^\/s\/([^/]+)\/?$/);
   if (shareMatch) return { kind: 'share', shareId: decodeURIComponent(shareMatch[1]) };
-  return { kind: 'board' };
+  return { kind: 'landing' };
 }
 
 function AppShell() {
   const { showToast } = useToast();
   const [route, setRoute] = useState<RouteView>(() => parseLocation());
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [savedDrawerOpen, setSavedDrawerOpen] = useState(false);
 
-  // Active Board State
   const [boardState, setBoardState] = useState<TierBoardState>(() => {
     const params = new URLSearchParams(window.location.search);
     const snap = params.get('snap');
@@ -66,19 +75,8 @@ function AppShell() {
   const [activeShareId, setActiveShareId] = useState<string | null>(null);
   const [localResumeCandidate, setLocalResumeCandidate] = useState<LocalGuestRanking | null>(null);
 
-  // Auth Listener + DB User Sync
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (nextUser) => {
-      setUser(nextUser);
-      if (nextUser) {
-        try {
-          await authFetch('/api/me');
-        } catch {
-          // ignore transient sync error
-        }
-      }
-    });
-    return () => unsub();
+    return subscribeAuth((u) => setUser(u));
   }, []);
 
   const navigate = useCallback((to: string) => {
@@ -94,7 +92,6 @@ function AppShell() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  // Load route-specific data (/t/:slug or /s/:shareId)
   useEffect(() => {
     let cancelled = false;
 
@@ -106,10 +103,10 @@ function AppShell() {
 
       (async () => {
         try {
+          const token = getAuthToken();
           const headers: Record<string, string> = {};
-          if (auth.currentUser) {
-            headers.Authorization = `Bearer ${await auth.currentUser.getIdToken()}`;
-          }
+          if (token) headers.Authorization = `Bearer ${token}`;
+
           const res = await fetch(`/api/templates/${encodeURIComponent(route.slug)}`, { headers });
           if (!res.ok) throw new Error('Template not found');
           const json = await res.json();
@@ -144,10 +141,10 @@ function AppShell() {
 
       (async () => {
         try {
+          const token = getAuthToken();
           const headers: Record<string, string> = {};
-          if (auth.currentUser) {
-            headers.Authorization = `Bearer ${await auth.currentUser.getIdToken()}`;
-          }
+          if (token) headers.Authorization = `Bearer ${token}`;
+
           const res = await fetch(`/api/rankings/${encodeURIComponent(route.shareId)}`, { headers });
           if (!res.ok) throw new Error('Shared ranking not found');
           const json = await res.json();
@@ -167,6 +164,8 @@ function AppShell() {
       setRouteError('');
       setReadOnlyMode(false);
       setLocalResumeCandidate(null);
+    } else {
+      setRouteError('');
     }
 
     return () => {
@@ -174,23 +173,32 @@ function AppShell() {
     };
   }, [route]);
 
-  const handleSignIn = async () => {
-    try {
-      await signInWithGoogle();
-      showToast('Signed in with Google', 'success');
-    } catch {
-      showToast('Sign-in was cancelled or blocked', 'error');
-    }
-  };
+  const openSignInModal = useCallback(() => {
+    setAuthModalOpen(true);
+  }, []);
 
   const handleSignOut = async () => {
-    await logOut();
+    await logoutAccount();
     showToast('Signed out', 'info');
   };
 
   const handleUseTemplate = (slug: string) => {
     fetch(`/api/templates/${encodeURIComponent(slug)}/use`, { method: 'POST' }).catch(() => {});
     navigate(`/t/${encodeURIComponent(slug)}`);
+  };
+
+  const handleCreateBoard = (blank = false) => {
+    setTemplateMeta(null);
+    setReadOnlyMode(false);
+    if (blank) {
+      setLocalKey(`custom-${Date.now()}`);
+      setBoardState(createBlankBoardState());
+    } else {
+      setLocalKey('custom-workspace');
+      const existing = listLocalRankings().find((r) => r.localKey === 'custom-workspace');
+      setBoardState(existing ? existing.state : createInitialBoardState());
+    }
+    navigate('/create');
   };
 
   const navLinkClass = (active: boolean) =>
@@ -205,14 +213,11 @@ function AppShell() {
       {/* Strict 3-Zone Top Navigation Bar */}
       <header className="sticky top-0 z-30 h-14 border-b border-slate-800/90 bg-slate-950/90 backdrop-blur-md">
         <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-8">
-          {/* Zone 1: Single-line Brand Wordmark */}
+          {/* Zone 1: Brand Wordmark -> Landing Page */}
           <a
             href="/"
             onClick={(e) => {
               e.preventDefault();
-              setTemplateMeta(null);
-              setLocalKey('custom-workspace');
-              setReadOnlyMode(false);
               navigate('/');
             }}
             className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0"
@@ -223,17 +228,14 @@ function AppShell() {
           {/* Zone 2: 4 Single-line Nav Links */}
           <nav className="hidden md:flex items-center gap-7">
             <a
-              href="/"
+              href="/create"
               onClick={(e) => {
                 e.preventDefault();
-                setTemplateMeta(null);
-                setLocalKey('custom-workspace');
-                setReadOnlyMode(false);
-                navigate('/');
+                handleCreateBoard(false);
               }}
               className={navLinkClass(route.kind === 'board')}
             >
-              Board
+              Create
             </a>
             <a
               href="/explore"
@@ -273,13 +275,13 @@ function AppShell() {
                 className="hidden sm:inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 hover:border-slate-500 text-xs font-medium text-slate-200 whitespace-nowrap shrink-0"
                 title={`Signed in as ${user.email}`}
               >
-                <span className="max-w-[120px] truncate">{user.displayName || user.email}</span>
+                <span className="max-w-[120px] truncate">@{user.username}</span>
                 <LogOut className="w-3.5 h-3.5 text-slate-400" />
               </button>
             ) : (
               <button
                 type="button"
-                onClick={handleSignIn}
+                onClick={openSignInModal}
                 className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-amber-500 text-slate-950 hover:bg-amber-400 text-xs font-semibold whitespace-nowrap shrink-0"
               >
                 <LogIn className="w-3.5 h-3.5" /> Sign In
@@ -305,7 +307,14 @@ function AppShell() {
               onClick={() => navigate('/')}
               className="text-left py-2 text-sm font-medium text-slate-200"
             >
-              Board
+              Home
+            </button>
+            <button
+              type="button"
+              onClick={() => handleCreateBoard(false)}
+              className="text-left py-2 text-sm font-medium text-slate-200"
+            >
+              Create Tier List
             </button>
             <button
               type="button"
@@ -337,7 +346,7 @@ function AppShell() {
                 onClick={handleSignOut}
                 className="text-left py-2 text-sm font-medium text-red-300"
               >
-                Sign Out ({user.email})
+                Sign Out (@{user.username})
               </button>
             )}
           </div>
@@ -362,21 +371,27 @@ function AppShell() {
               Browse Public Templates
             </button>
           </div>
+        ) : route.kind === 'landing' ? (
+          <LandingPage
+            onStartBlank={() => handleCreateBoard(false)}
+            onExploreTemplates={() => navigate('/explore')}
+            onUseTemplate={handleUseTemplate}
+            onOpenSaved={() => setSavedDrawerOpen(true)}
+          />
         ) : route.kind === 'explore' ? (
           <ExploreTemplatesPage onUseTemplate={handleUseTemplate} />
         ) : route.kind === 'dashboard' ? (
           <DashboardPage
             isSignedIn={Boolean(user)}
             userEmail={user?.email ?? ''}
-            userName={user?.displayName ?? ''}
-            onSignIn={handleSignIn}
+            username={user?.username ?? ''}
+            onSignIn={openSignInModal}
             onOpenTemplate={handleUseTemplate}
             onOpenRanking={(shareId) => navigate(`/s/${shareId}`)}
             onOpenSavedDrawer={() => setSavedDrawerOpen(true)}
           />
         ) : (
           <div className="space-y-4">
-            {/* Contextual Sub-Banner for Board / Template / Read-Only */}
             {route.kind === 'board' && (
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
                 <span>
@@ -393,9 +408,7 @@ function AppShell() {
                   <button
                     type="button"
                     onClick={() => {
-                      setTemplateMeta(null);
-                      setLocalKey(`custom-${Date.now()}`);
-                      setBoardState(createBlankBoardState());
+                      handleCreateBoard(true);
                       showToast('Started a fresh blank board', 'info');
                     }}
                     className="inline-flex items-center gap-1 text-amber-400 hover:text-amber-300 font-medium"
@@ -442,7 +455,7 @@ function AppShell() {
                   onClick={() => {
                     setReadOnlyMode(false);
                     setLocalKey(`remix-${Date.now()}`);
-                    navigate('/');
+                    navigate('/create');
                     showToast('Loaded ranking into your editable board', 'success');
                   }}
                   className="font-semibold text-amber-300 hover:text-amber-200 underline"
@@ -459,12 +472,12 @@ function AppShell() {
               readOnly={readOnlyMode}
               isSignedIn={Boolean(user)}
               activeShareId={activeShareId}
-              onSignIn={handleSignIn}
+              onSignIn={openSignInModal}
               onRemixReadOnly={(s) => {
                 setBoardState(s);
                 setReadOnlyMode(false);
                 setLocalKey(`remix-${Date.now()}`);
-                navigate('/');
+                navigate('/create');
                 showToast('Loaded ranking into your editable board', 'success');
               }}
               onTemplateUpdated={(tpl) => {
@@ -484,9 +497,14 @@ function AppShell() {
           setLocalKey(rec.localKey);
           setBoardState(rec.state);
           setReadOnlyMode(false);
-          navigate('/');
+          navigate('/create');
           showToast(`Loaded "${rec.title}" from browser storage`, 'success');
         }}
+      />
+
+      <AuthModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
       />
     </div>
   );

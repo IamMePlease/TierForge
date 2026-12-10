@@ -27,7 +27,7 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import { authFetch } from '../lib/firebase.ts';
+import { authFetch } from '../lib/authClient.ts';
 import { saveLocalRanking } from '../lib/localStorageStore.ts';
 import { useBoardHistory } from '../lib/useBoardHistory.ts';
 import type {
@@ -54,7 +54,7 @@ interface TierBoardWorkspaceProps {
   readOnly?: boolean;
   isSignedIn: boolean;
   activeShareId?: string | null;
-  onSignIn: () => Promise<void>;
+  onSignIn: () => void | Promise<void>;
   onRemixReadOnly?: (state: TierBoardState) => void;
   onTemplateUpdated?: (tpl: PublicTemplate) => void;
 }

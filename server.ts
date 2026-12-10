@@ -1,7 +1,12 @@
 import path from 'node:path';
 import express from 'express';
-import { createServer as createViteServer } from 'vite';
-import { getOrCreateUser } from './src/db/users.ts';
+import {
+  loginWithPassword,
+  registerUserAccount,
+  resendVerificationCode,
+  revokeSession,
+  verifyUserEmailCode,
+} from './src/db/auth.ts';
 import { ensureSeedTemplates } from './src/db/seed.ts';
 import {
   createRankingRecord,
@@ -35,19 +40,9 @@ const ALLOWED_IMAGE_MIME_TYPES = new Set([
   'image/webp',
   'image/gif',
 ]);
-const MAX_UPLOAD_BYTES = 3 * 1024 * 1024; // 3MB per image
-
-async function resolveOptionalDbUser(req: AuthRequest) {
-  if (!req.user) return null;
-  const uid = req.user.uid;
-  const email = req.user.email ?? '';
-  const displayName =
-    typeof req.user.name === 'string' && req.user.name
-      ? req.user.name
-      : email.split('@')[0] || 'Creator';
-  const avatarUrl = typeof req.user.picture === 'string' ? req.user.picture : '';
-  return getOrCreateUser(uid, email, displayName, avatarUrl);
-}
+const MAX_UPLOAD_BYTES = 3 * 1024 * 1024;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const USERNAME_REGEX = /^[a-zA-Z0-9_]{3,24}$/;
 
 async function startServer() {
   const app = express();
@@ -58,15 +53,134 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // Current authenticated user profile
-  app.get('/api/me', requireAuth, async (req: AuthRequest, res) => {
+  // Custom Email + Username + Password Auth with Email Verification Code
+  app.post('/api/auth/register', async (req, res) => {
     try {
-      const dbUser = await resolveOptionalDbUser(req);
-      res.json({ user: dbUser });
+      const { email, username, password } = req.body ?? {};
+      if (typeof email !== 'string' || !EMAIL_REGEX.test(email.trim()) || email.length > 160) {
+        res.status(400).json({ error: 'Please enter a valid email address.' });
+        return;
+      }
+      if (typeof username !== 'string' || !USERNAME_REGEX.test(username.trim())) {
+        res.status(400).json({
+          error: 'Username must be 3–24 characters using letters, numbers, or underscores.',
+        });
+        return;
+      }
+      if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
+        res.status(400).json({ error: 'Password must be between 8 and 128 characters.' });
+        return;
+      }
+
+      const result = await registerUserAccount({ email, username, password });
+      if (result.status === 'conflict') {
+        res.status(409).json({ error: result.error });
+        return;
+      }
+
+      res.status(201).json({
+        email: result.email,
+        username: result.username,
+        deliveryMode: result.delivery.deliveryMode,
+        ...(result.delivery.previewCode ? { previewCode: result.delivery.previewCode } : {}),
+      });
     } catch (error) {
-      console.error('Failed to sync user profile:', error);
-      res.status(500).json({ error: 'Failed to load profile' });
+      console.error('Register error:', error);
+      res.status(500).json({ error: 'Failed to create account.' });
     }
+  });
+
+  app.post('/api/auth/verify-email', async (req, res) => {
+    try {
+      const { email, code } = req.body ?? {};
+      if (typeof email !== 'string' || typeof code !== 'string' || !/^\d{6}$/.test(code.trim())) {
+        res.status(400).json({ error: 'Enter the 6-digit verification code sent to your email.' });
+        return;
+      }
+
+      const result = await verifyUserEmailCode({ email, code });
+      if (result.status === 'error') {
+        res.status(400).json({ error: result.error });
+        return;
+      }
+
+      res.json({ token: result.token, user: result.user });
+    } catch (error) {
+      console.error('Verify email error:', error);
+      res.status(500).json({ error: 'Failed to verify email code.' });
+    }
+  });
+
+  app.post('/api/auth/resend-code', async (req, res) => {
+    try {
+      const { email } = req.body ?? {};
+      if (typeof email !== 'string' || !EMAIL_REGEX.test(email.trim())) {
+        res.status(400).json({ error: 'Valid email is required.' });
+        return;
+      }
+      const result = await resendVerificationCode(email);
+      if (result.status === 'rate_limited') {
+        res.status(429).json({ error: result.error });
+        return;
+      }
+      if (result.status === 'error') {
+        res.status(400).json({ error: result.error });
+        return;
+      }
+
+      res.json({
+        deliveryMode: result.delivery.deliveryMode,
+        ...(result.delivery.previewCode ? { previewCode: result.delivery.previewCode } : {}),
+      });
+    } catch (error) {
+      console.error('Resend verification error:', error);
+      res.status(500).json({ error: 'Failed to resend verification code.' });
+    }
+  });
+
+  app.post('/api/auth/login', async (req, res) => {
+    try {
+      const { identifier, password } = req.body ?? {};
+      if (typeof identifier !== 'string' || typeof password !== 'string') {
+        res.status(400).json({ error: 'Email or username and password are required.' });
+        return;
+      }
+      const result = await loginWithPassword({ identifier, password });
+      if (result.status === 'invalid') {
+        res.status(401).json({ error: result.error });
+        return;
+      }
+      if (result.status === 'verification_required') {
+        res.status(403).json({
+          error: 'Please verify your email before signing in.',
+          requiresVerification: true,
+          email: result.email,
+          deliveryMode: result.delivery.deliveryMode,
+          ...(result.delivery.previewCode ? { previewCode: result.delivery.previewCode } : {}),
+        });
+        return;
+      }
+
+      res.json({ token: result.token, user: result.user });
+    } catch (error) {
+      console.error('Login error:', error);
+      res.status(500).json({ error: 'Failed to sign in.' });
+    }
+  });
+
+  app.post('/api/auth/logout', async (req, res) => {
+    try {
+      const authHeader = req.headers.authorization;
+      const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (token) await revokeSession(token);
+      res.json({ ok: true });
+    } catch {
+      res.json({ ok: true });
+    }
+  });
+
+  app.get('/api/me', requireAuth, (req: AuthRequest, res) => {
+    res.json({ user: req.user });
   });
 
   // CORS-safe uploaded image asset delivery
@@ -97,7 +211,6 @@ async function startServer() {
 
   app.post('/api/assets', optionalAuth, async (req: AuthRequest, res) => {
     try {
-      const dbUser = await resolveOptionalDbUser(req);
       const { filename, mimeType, dataBase64 } = req.body ?? {};
       if (
         typeof filename !== 'string' ||
@@ -128,7 +241,7 @@ async function startServer() {
 
       const safeFilename = path.basename(filename).slice(0, 120) || 'image.png';
       const id = await saveUploadedAsset({
-        userId: dbUser?.id ?? null,
+        userId: req.user?.id ?? null,
         filename: safeFilename,
         mimeType: normalizedMime,
         dataBase64: rawBase64,
@@ -146,13 +259,12 @@ async function startServer() {
   app.get('/api/templates', optionalAuth, async (req: AuthRequest, res) => {
     try {
       await ensureSeedTemplates();
-      const dbUser = await resolveOptionalDbUser(req);
       const q = typeof req.query.q === 'string' ? req.query.q : undefined;
       const category = typeof req.query.category === 'string' ? req.query.category : undefined;
       const sort = typeof req.query.sort === 'string' ? req.query.sort : 'popular';
       const mine = req.query.mine === 'true';
 
-      if (mine && !dbUser) {
+      if (mine && !req.user) {
         res.status(401).json({ error: 'Sign in required to view your templates' });
         return;
       }
@@ -161,8 +273,8 @@ async function startServer() {
         q,
         category,
         sort,
-        mineUserId: mine ? dbUser!.id : null,
-        currentUserId: dbUser?.id ?? null,
+        mineUserId: mine ? req.user!.id : null,
+        currentUserId: req.user?.id ?? null,
       });
 
       res.json({ templates: rows });
@@ -175,9 +287,8 @@ async function startServer() {
   app.get('/api/templates/:slug', optionalAuth, async (req: AuthRequest, res) => {
     try {
       await ensureSeedTemplates();
-      const dbUser = await resolveOptionalDbUser(req);
       const slug = String(req.params.slug || '').trim();
-      const template = await getTemplateBySlug(slug, dbUser?.id ?? null);
+      const template = await getTemplateBySlug(slug, req.user?.id ?? null);
       if (!template) {
         res.status(404).json({ error: 'Template not found' });
         return;
@@ -213,11 +324,7 @@ async function startServer() {
 
   app.post('/api/templates', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const dbUser = await resolveOptionalDbUser(req);
-      if (!dbUser) {
-        res.status(401).json({ error: 'Unauthorized' });
-        return;
-      }
+      const user = req.user!;
       const body = req.body ?? {};
       const title = typeof body.title === 'string' ? body.title.trim().slice(0, 120) : '';
       if (!title) {
@@ -250,8 +357,8 @@ async function startServer() {
       }
 
       const template = await createTemplateRecord({
-        authorId: dbUser.id,
-        authorName: dbUser.displayName || dbUser.email.split('@')[0] || 'Creator',
+        authorId: user.id,
+        authorName: user.username || user.displayName,
         title,
         description,
         category,
@@ -274,14 +381,10 @@ async function startServer() {
 
   app.put('/api/templates/:slug', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const dbUser = await resolveOptionalDbUser(req);
-      if (!dbUser) {
-        res.status(401).json({ error: 'Unauthorized' });
-        return;
-      }
+      const user = req.user!;
       const slug = String(req.params.slug || '').trim();
       const body = req.body ?? {};
-      const result = await updateTemplateRecord(slug, dbUser.id, {
+      const result = await updateTemplateRecord(slug, user.id, {
         title: typeof body.title === 'string' ? body.title.trim().slice(0, 120) : undefined,
         description:
           typeof body.description === 'string' ? body.description.trim().slice(0, 600) : undefined,
@@ -318,13 +421,9 @@ async function startServer() {
 
   app.delete('/api/templates/:slug', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const dbUser = await resolveOptionalDbUser(req);
-      if (!dbUser) {
-        res.status(401).json({ error: 'Unauthorized' });
-        return;
-      }
+      const user = req.user!;
       const slug = String(req.params.slug || '').trim();
-      const result = await deleteTemplateRecord(slug, dbUser.id);
+      const result = await deleteTemplateRecord(slug, user.id);
       if (result === 'not_found') {
         res.status(404).json({ error: 'Template not found' });
         return;
@@ -343,12 +442,7 @@ async function startServer() {
   // Rankings (Cloud sync for signed-in users + anonymous public snapshots for guests)
   app.get('/api/rankings', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const dbUser = await resolveOptionalDbUser(req);
-      if (!dbUser) {
-        res.status(401).json({ error: 'Unauthorized' });
-        return;
-      }
-      const rows = await listUserRankings(dbUser.id);
+      const rows = await listUserRankings(req.user!.id);
       res.json({ rankings: rows });
     } catch (error) {
       console.error('List rankings error:', error);
@@ -358,7 +452,6 @@ async function startServer() {
 
   app.post('/api/rankings', optionalAuth, async (req: AuthRequest, res) => {
     try {
-      const dbUser = await resolveOptionalDbUser(req);
       const body = req.body ?? {};
       const title =
         typeof body.title === 'string' && body.title.trim()
@@ -379,7 +472,7 @@ async function startServer() {
       }
 
       const ranking = await createRankingRecord({
-        userId: dbUser?.id ?? null,
+        userId: req.user?.id ?? null,
         templateId,
         templateSlug,
         title,
@@ -400,9 +493,8 @@ async function startServer() {
 
   app.get('/api/rankings/:shareId', optionalAuth, async (req: AuthRequest, res) => {
     try {
-      const dbUser = await resolveOptionalDbUser(req);
       const shareId = String(req.params.shareId || '').trim();
-      const ranking = await getRankingByShareId(shareId, dbUser?.id ?? null);
+      const ranking = await getRankingByShareId(shareId, req.user?.id ?? null);
       if (!ranking) {
         res.status(404).json({ error: 'Shared ranking not found' });
         return;
@@ -416,14 +508,9 @@ async function startServer() {
 
   app.put('/api/rankings/:shareId', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const dbUser = await resolveOptionalDbUser(req);
-      if (!dbUser) {
-        res.status(401).json({ error: 'Unauthorized' });
-        return;
-      }
       const shareId = String(req.params.shareId || '').trim();
       const body = req.body ?? {};
-      const result = await updateRankingRecord(shareId, dbUser.id, {
+      const result = await updateRankingRecord(shareId, req.user!.id, {
         title: typeof body.title === 'string' ? body.title.trim().slice(0, 140) : undefined,
         subtitle: typeof body.subtitle === 'string' ? body.subtitle.trim().slice(0, 240) : undefined,
         boardConfig: body.boardConfig,
@@ -450,13 +537,8 @@ async function startServer() {
 
   app.delete('/api/rankings/:shareId', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const dbUser = await resolveOptionalDbUser(req);
-      if (!dbUser) {
-        res.status(401).json({ error: 'Unauthorized' });
-        return;
-      }
       const shareId = String(req.params.shareId || '').trim();
-      const result = await deleteUserRanking(shareId, dbUser.id);
+      const result = await deleteUserRanking(shareId, req.user!.id);
       if (result === 'not_found') {
         res.status(404).json({ error: 'Ranking not found' });
         return;
@@ -472,8 +554,8 @@ async function startServer() {
     }
   });
 
-  // Frontend Vite / Static Production Serving
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
