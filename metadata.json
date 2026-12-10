@@ -1,0 +1,6 @@
+{
+  "name": "TierForge Studio",
+  "description": "Create, customize, share, and export high-resolution tier lists with drag-and-drop, mobile touch controls, public templates, and cloud sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
