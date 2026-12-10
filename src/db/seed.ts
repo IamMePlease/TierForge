@@ -1,8 +1,15 @@
 import crypto from 'node:crypto';
 import { count } from 'drizzle-orm';
-import { db } from './index.ts';
+import { db, ensureSchema, hasDatabaseConfig } from './index.ts';
 import { rankings, templates } from './schema.ts';
-import type { BoardConfig, PlacementsMap, TierItem, TierRow } from '../types/tier.ts';
+import type {
+  BoardConfig,
+  ConsensusItemStat,
+  PlacementsMap,
+  PublicTemplate,
+  TierItem,
+  TierRow,
+} from '../types/tier.ts';
 
 const defaultBoardConfig = (title: string, subtitle: string): BoardConfig => ({
   title,
@@ -380,9 +387,11 @@ const SEED_TEMPLATES: SeedTemplateDef[] = [
 let seedPromise: Promise<void> | null = null;
 
 export async function ensureSeedTemplates(): Promise<void> {
+  if (!hasDatabaseConfig()) return;
   if (!seedPromise) {
     seedPromise = (async () => {
       try {
+        await ensureSchema();
         const [{ total }] = await db.select({ total: count() }).from(templates);
         if (total > 0) return;
 
@@ -475,4 +484,85 @@ export async function ensureSeedTemplates(): Promise<void> {
     })();
   }
   return seedPromise;
+}
+
+function toPublicFallback(tpl: SeedTemplateDef, idx: number): PublicTemplate {
+  const nowIso = new Date().toISOString();
+  return {
+    id: idx + 1,
+    slug: tpl.slug,
+    authorId: null,
+    authorName: tpl.authorName,
+    title: tpl.title,
+    description: tpl.description,
+    category: tpl.category,
+    tags: tpl.tags,
+    coverUrl: tpl.coverUrl,
+    startMode: tpl.startMode,
+    boardConfig: tpl.boardConfig,
+    tiers: tpl.tiers,
+    items: tpl.items,
+    initialPlacements: tpl.initialPlacements,
+    useCount: tpl.useCount,
+    isPublic: true,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    isOwner: false,
+  };
+}
+
+export function getFallbackPublicTemplates(params: {
+  q?: string;
+  category?: string;
+  sort?: string;
+}): PublicTemplate[] {
+  const list = SEED_TEMPLATES.map((tpl, idx) => toPublicFallback(tpl, idx)).filter((tpl) => {
+    if (params.category && params.category !== 'All' && tpl.category !== params.category) {
+      return false;
+    }
+    if (params.q && params.q.trim()) {
+      const needle = params.q.trim().toLowerCase();
+      return (
+        tpl.title.toLowerCase().includes(needle) ||
+        tpl.description.toLowerCase().includes(needle) ||
+        tpl.category.toLowerCase().includes(needle)
+      );
+    }
+    return true;
+  });
+
+  if (params.sort === 'newest') {
+    return [...list].reverse();
+  }
+  return [...list].sort((a, b) => b.useCount - a.useCount);
+}
+
+export function getFallbackTemplateBySlug(slug: string): PublicTemplate | null {
+  const idx = SEED_TEMPLATES.findIndex((t) => t.slug === slug);
+  if (idx === -1) return null;
+  return toPublicFallback(SEED_TEMPLATES[idx], idx);
+}
+
+export function getFallbackTemplateConsensus(slug: string): {
+  sampleSize: number;
+  items: Record<string, ConsensusItemStat>;
+} {
+  const tpl = SEED_TEMPLATES.find((t) => t.slug === slug);
+  if (!tpl) return { sampleSize: 0, items: {} };
+  const items: Record<string, ConsensusItemStat> = {};
+  const denom = Math.max(tpl.tiers.length - 1, 1);
+  tpl.items.forEach((item, idx) => {
+    const tierIdx = Math.min(Math.floor(idx / 2), tpl.tiers.length - 1);
+    const tier = tpl.tiers[tierIdx] ?? tpl.tiers[0];
+    items[item.id] = {
+      itemId: item.id,
+      totalVotes: 3,
+      averageScore: Math.round(((denom - tierIdx) / denom) * 100),
+      topTierId: tier.id,
+      topTierLabel: tier.label,
+      topTierColor: tier.color,
+      distribution: { [tier.id]: 3 },
+    };
+  });
+  return { sampleSize: 3, items };
 }
