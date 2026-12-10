@@ -3,9 +3,7 @@ import express from 'express';
 import {
   loginWithPassword,
   registerUserAccount,
-  resendVerificationCode,
   revokeSession,
-  verifyUserEmailCode,
 } from './src/db/auth.ts';
 import { ensureSeedTemplates } from './src/db/seed.ts';
 import {
@@ -41,7 +39,6 @@ const ALLOWED_IMAGE_MIME_TYPES = new Set([
   'image/gif',
 ]);
 const MAX_UPLOAD_BYTES = 3 * 1024 * 1024;
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const USERNAME_REGEX = /^[a-zA-Z0-9_]{3,24}$/;
 
 async function startServer() {
@@ -53,14 +50,10 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // Custom Email + Username + Password Auth with Email Verification Code
+  // Username + Password Auth (unique usernames)
   app.post('/api/auth/register', async (req, res) => {
     try {
-      const { email, username, password } = req.body ?? {};
-      if (typeof email !== 'string' || !EMAIL_REGEX.test(email.trim()) || email.length > 160) {
-        res.status(400).json({ error: 'Please enter a valid email address.' });
-        return;
-      }
+      const { username, password } = req.body ?? {};
       if (typeof username !== 'string' || !USERNAME_REGEX.test(username.trim())) {
         res.status(400).json({
           error: 'Username must be 3–24 characters using letters, numbers, or underscores.',
@@ -72,17 +65,15 @@ async function startServer() {
         return;
       }
 
-      const result = await registerUserAccount({ email, username, password });
+      const result = await registerUserAccount({ username, password });
       if (result.status === 'conflict') {
         res.status(409).json({ error: result.error });
         return;
       }
 
       res.status(201).json({
-        email: result.email,
-        username: result.username,
-        deliveryMode: result.delivery.deliveryMode,
-        ...(result.delivery.previewCode ? { previewCode: result.delivery.previewCode } : {}),
+        token: result.token,
+        user: result.user,
       });
     } catch (error) {
       console.error('Register error:', error);
@@ -90,74 +81,18 @@ async function startServer() {
     }
   });
 
-  app.post('/api/auth/verify-email', async (req, res) => {
-    try {
-      const { email, code } = req.body ?? {};
-      if (typeof email !== 'string' || typeof code !== 'string' || !/^\d{6}$/.test(code.trim())) {
-        res.status(400).json({ error: 'Enter the 6-digit verification code sent to your email.' });
-        return;
-      }
-
-      const result = await verifyUserEmailCode({ email, code });
-      if (result.status === 'error') {
-        res.status(400).json({ error: result.error });
-        return;
-      }
-
-      res.json({ token: result.token, user: result.user });
-    } catch (error) {
-      console.error('Verify email error:', error);
-      res.status(500).json({ error: 'Failed to verify email code.' });
-    }
-  });
-
-  app.post('/api/auth/resend-code', async (req, res) => {
-    try {
-      const { email } = req.body ?? {};
-      if (typeof email !== 'string' || !EMAIL_REGEX.test(email.trim())) {
-        res.status(400).json({ error: 'Valid email is required.' });
-        return;
-      }
-      const result = await resendVerificationCode(email);
-      if (result.status === 'rate_limited') {
-        res.status(429).json({ error: result.error });
-        return;
-      }
-      if (result.status === 'error') {
-        res.status(400).json({ error: result.error });
-        return;
-      }
-
-      res.json({
-        deliveryMode: result.delivery.deliveryMode,
-        ...(result.delivery.previewCode ? { previewCode: result.delivery.previewCode } : {}),
-      });
-    } catch (error) {
-      console.error('Resend verification error:', error);
-      res.status(500).json({ error: 'Failed to resend verification code.' });
-    }
-  });
-
   app.post('/api/auth/login', async (req, res) => {
     try {
-      const { identifier, password } = req.body ?? {};
-      if (typeof identifier !== 'string' || typeof password !== 'string') {
-        res.status(400).json({ error: 'Email or username and password are required.' });
+      const body = req.body ?? {};
+      const username = typeof body.username === 'string' ? body.username : body.identifier;
+      const password = body.password;
+      if (typeof username !== 'string' || typeof password !== 'string') {
+        res.status(400).json({ error: 'Username and password are required.' });
         return;
       }
-      const result = await loginWithPassword({ identifier, password });
+      const result = await loginWithPassword({ username, password });
       if (result.status === 'invalid') {
         res.status(401).json({ error: result.error });
-        return;
-      }
-      if (result.status === 'verification_required') {
-        res.status(403).json({
-          error: 'Please verify your email before signing in.',
-          requiresVerification: true,
-          email: result.email,
-          deliveryMode: result.delivery.deliveryMode,
-          ...(result.delivery.previewCode ? { previewCode: result.delivery.previewCode } : {}),
-        });
         return;
       }
 

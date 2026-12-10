@@ -83,7 +83,7 @@ export function DashboardPage({
         <div className="space-y-2">
           <h1 className="text-2xl font-display font-bold text-white">Account Dashboard</h1>
           <p className="text-sm text-slate-400">
-            Sign in with your verified email or username to sync rankings across devices, edit templates you published, and manage shared links.
+            Sign in with your username and password to sync rankings across devices, edit templates you published, and manage shared links.
           </p>
         </div>
         <div className="flex flex-wrap items-center justify-center gap-3">
@@ -113,7 +113,7 @@ export function DashboardPage({
           <h1 className="text-2xl font-display font-bold text-white">
             @{username || 'creator'}&apos;s Dashboard
           </h1>
-          <p className="text-xs text-slate-400 mt-0.5">{userEmail}</p>
+          {userEmail && <p className="text-xs text-slate-400 mt-0.5">{userEmail}</p>}
         </div>
         <button
           type="button"
