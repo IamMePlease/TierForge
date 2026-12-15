@@ -187,17 +187,15 @@ function AppShell() {
     navigate(`/t/${encodeURIComponent(slug)}`);
   };
 
-  const handleCreateBoard = (blank = false) => {
+  // Creating a tier list always starts a fresh blank board under a new local
+  // key. It must never reload the saved 'custom-workspace' ranking, and the
+  // unique key stops autosave from overwriting that existing list. Saved
+  // lists are reopened through the Saved drawer instead.
+  const handleCreateBoard = () => {
     setTemplateMeta(null);
     setReadOnlyMode(false);
-    if (blank) {
-      setLocalKey(`custom-${Date.now()}`);
-      setBoardState(createBlankBoardState());
-    } else {
-      setLocalKey('custom-workspace');
-      const existing = listLocalRankings().find((r) => r.localKey === 'custom-workspace');
-      setBoardState(existing ? existing.state : createInitialBoardState());
-    }
+    setLocalKey(`custom-${Date.now()}`);
+    setBoardState(createBlankBoardState());
     navigate('/create');
   };
 
@@ -231,7 +229,7 @@ function AppShell() {
               href="/create"
               onClick={(e) => {
                 e.preventDefault();
-                handleCreateBoard(false);
+                handleCreateBoard();
               }}
               className={navLinkClass(route.kind === 'board')}
             >
@@ -311,7 +309,7 @@ function AppShell() {
             </button>
             <button
               type="button"
-              onClick={() => handleCreateBoard(false)}
+              onClick={() => handleCreateBoard()}
               className="text-left py-2 text-sm font-medium text-slate-200"
             >
               Create Tier List
@@ -373,7 +371,7 @@ function AppShell() {
           </div>
         ) : route.kind === 'landing' ? (
           <LandingPage
-            onStartBlank={() => handleCreateBoard(false)}
+            onStartBlank={() => handleCreateBoard()}
             onExploreTemplates={() => navigate('/explore')}
             onUseTemplate={handleUseTemplate}
             onOpenSaved={() => setSavedDrawerOpen(true)}
@@ -408,7 +406,7 @@ function AppShell() {
                   <button
                     type="button"
                     onClick={() => {
-                      handleCreateBoard(true);
+                      handleCreateBoard();
                       showToast('Started a fresh blank board', 'info');
                     }}
                     className="inline-flex items-center gap-1 text-amber-400 hover:text-amber-300 font-medium"
