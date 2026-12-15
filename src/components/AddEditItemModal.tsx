@@ -131,16 +131,25 @@ export function AddEditItemModal({
     }
   };
 
+  // When adding (not editing), each non-empty line in the name field becomes
+  // its own item, so a whole list can be pasted in at once.
+  const parsedNames = name
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => line.slice(0, 80));
+  const bulkCount = !isEditing && kind !== 'image-only' ? parsedNames.length : 1;
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedName = name.trim();
 
-    if (kind === 'text' && !trimmedName) {
-      showToast('Enter a name for the text card.', 'error');
+    if (kind === 'text' && parsedNames.length === 0) {
+      showToast('Enter at least one name for the text card.', 'error');
       return;
     }
-    if (kind === 'both' && !trimmedName) {
-      showToast('Enter a name for this Image + Name box, or choose Image Only.', 'error');
+    if (kind === 'both' && parsedNames.length === 0) {
+      showToast('Enter at least one name for this Image + Name box, or choose Image Only.', 'error');
       return;
     }
     if (usesImage && !isSafeImageSrc(imageUrl)) {
@@ -148,22 +157,33 @@ export function AddEditItemModal({
       return;
     }
 
-    const payload: TierItem = {
-      id: editingItem?.id ?? `item-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      name: trimmedName.slice(0, 80),
+    const makeItem = (itemName: string, index: number): TierItem => ({
+      id:
+        editingItem?.id ??
+        `item-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 7)}`,
+      name: itemName,
       kind,
       imageUrl: usesImage ? imageUrl.trim() : undefined,
       bgColor: kind === 'text' ? bgColor : undefined,
       textColor: kind === 'text' ? effectiveInk : undefined,
       note: note.trim() ? note.trim().slice(0, 280) : undefined,
-    };
+    });
 
     if (isEditing) {
-      onUpdateItem(payload);
+      onUpdateItem(makeItem(trimmedName.slice(0, 80), 0));
       showToast('Updated item box', 'success');
-    } else {
-      onAddItems([payload]);
+    } else if (kind === 'image-only') {
+      onAddItems([makeItem(trimmedName.slice(0, 80), 0)]);
       showToast('Added item box to bench', 'success');
+    } else {
+      const created = parsedNames.map((itemName, index) => makeItem(itemName, index));
+      onAddItems(created);
+      showToast(
+        created.length === 1
+          ? 'Added item box to bench'
+          : `Added ${created.length} item boxes to bench`,
+        'success',
+      );
     }
     onClose();
   };
@@ -320,7 +340,7 @@ export function AddEditItemModal({
                   className="w-28 h-28 rounded-xl border border-white/15 p-2 flex items-center justify-center text-center shadow-md"
                 >
                   <span className="text-xs font-bold leading-tight break-words line-clamp-4">
-                    {name.trim() || 'Item Name'}
+                    {parsedNames[0] || 'Item Name'}
                   </span>
                 </div>
               </div>
@@ -379,22 +399,45 @@ export function AddEditItemModal({
           {/* Item Name & Note */}
           <div>
             <label htmlFor="item-name-input" className="block text-xs font-medium text-slate-300 mb-1">
-              {kind === 'image-only' ? 'Accessible Label (optional, hidden on tile)' : 'Box Name / Caption'}
+              {kind === 'image-only'
+                ? 'Accessible Label (optional, hidden on tile)'
+                : isEditing
+                  ? 'Box Name / Caption'
+                  : 'Box Names / Captions (one per line)'}
             </label>
-            <input
-              id="item-name-input"
-              type="text"
-              maxLength={80}
-              required={kind !== 'image-only'}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder={
-                kind === 'image-only'
-                  ? 'Optional label for search & screen readers'
-                  : 'e.g., Cortado, Hakata Tonkotsu, Analog Synth'
-              }
-              className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-amber-400"
-            />
+            {isEditing || kind === 'image-only' ? (
+              <input
+                id="item-name-input"
+                type="text"
+                maxLength={80}
+                required={kind !== 'image-only'}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder={
+                  kind === 'image-only'
+                    ? 'Optional label for search & screen readers'
+                    : 'e.g., Cortado, Hakata Tonkotsu, Analog Synth'
+                }
+                className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-amber-400"
+              />
+            ) : (
+              <>
+                <textarea
+                  id="item-name-input"
+                  required
+                  rows={4}
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder={'One name per line, e.g.:\nCortado\nHakata Tonkotsu\nAnalog Synth'}
+                  className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-amber-400 resize-y"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  {bulkCount > 1
+                    ? `${bulkCount} items will be added, one for each line.`
+                    : 'Add several names at once, one per line. Blank lines are ignored.'}
+                </p>
+              </>
+            )}
           </div>
 
           <div>
@@ -453,7 +496,7 @@ export function AddEditItemModal({
                 disabled={uploading}
                 className="px-5 py-2 rounded-xl text-sm font-semibold bg-amber-500 text-slate-950 hover:bg-amber-400 disabled:opacity-50"
               >
-                {isEditing ? 'Save Box' : 'Add Box'}
+                {isEditing ? 'Save Box' : bulkCount > 1 ? `Add ${bulkCount} Boxes` : 'Add Box'}
               </button>
             </div>
           </div>
